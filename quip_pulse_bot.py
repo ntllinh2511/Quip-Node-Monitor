@@ -130,7 +130,7 @@ def parse_logs():
                 current_node_id = "node_" + hashlib.md5(raw_ip.encode()).hexdigest()[:8]
                 
                 if current_node_id not in db:
-                    db[current_node_id] = {"name": "Unknown Node", "cpus": 0, "gpu_count": 0, "type": "[🐧 LINUX-CPU]", "last_seen_ts": 0, "ip": "HIDDEN"}
+                    db[current_node_id] = {"name": "Unknown Node", "cpus": 0, "gpu_count": 0, "type": "[🖥️ WIN/LINUX-CPU]", "last_seen_ts": 0, "ip": "HIDDEN"}
 
                 if '{"' in line and '}' in line:
                     n_match = name_pattern.search(line)
@@ -143,17 +143,14 @@ def parse_logs():
 
                 line_low = line.lower()
                 is_mac = '"metal"' in line_low or '/users/' in line_low or 'mac' in line_low
-                is_win = 'c:\\' in line_low or 'c:/' in line_low or 'desktop-' in line_low or 'win-' in line_low or 'windows' in line_low
                 
                 hw_pattern = re.compile(r'"(cuda|gpu|metal|rocm)"\s*:')
                 
                 if hw_pattern.search(line_low):
                     if is_mac:
                         db[current_node_id]["type"] = "[🍎 MAC-GPU]"
-                    elif is_win:
-                        db[current_node_id]["type"] = "[🪟 WIN-GPU]"
                     else:
-                        db[current_node_id]["type"] = "[🐧 LINUX-GPU]"
+                        db[current_node_id]["type"] = "[🖥️ WIN/LINUX-GPU]"
                     
                     cuda_idx = line_low.find('"cuda": {')
                     if cuda_idx != -1:
@@ -165,10 +162,9 @@ def parse_logs():
                 else:
                     if is_mac:
                         db[current_node_id]["type"] = "[🍏 MAC-CPU]"
-                    elif is_win:
-                        db[current_node_id]["type"] = "[🪟 WIN-CPU]"
                     else:
-                        db[current_node_id]["type"] = "[🐧 LINUX-CPU]"
+                        db[current_node_id]["type"] = "[🖥️ WIN/LINUX-CPU]"
+                        
                     db[current_node_id]["gpu_count"] = 0
 
             if "active" in line.lower() or "established" in line.lower():
@@ -191,7 +187,7 @@ async def send_paginated_list(update: Update, nodes, title):
     msg = f"{title}\n━━━━━━━━━━━━━━\n"
     for i, n in enumerate(nodes[:50], 1):
         name = escape_md(n.get('name') or 'N/A')[:14]
-        hw = n.get('type') or "[🐧 LINUX-CPU]"
+        hw = n.get('type') or "[🖥️ WIN/LINUX-CPU]"
         cpus = n.get('cpus', 0)
         gpus = n.get('gpu_count', 0)
         
@@ -225,7 +221,7 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     gpu_nodes = sum(1 for v in active_nodes if "-GPU]" in v.get('type', ''))
     cpu_nodes = active_count - gpu_nodes
     mac_nodes = sum(1 for v in active_nodes if "MAC" in v.get('type', ''))
-    win_nodes = sum(1 for v in active_nodes if "WIN" in v.get('type', ''))
+    pc_nodes = active_count - mac_nodes
     
     health_pct = (active_count / total_tracked * 100) if total_tracked > 0 else 0
     bar = "🟩" * int(health_pct / 10) + "⬜" * (10 - int(health_pct / 10))
@@ -237,7 +233,7 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🔴 Offline (<24h): `{lost_count}`\n"
         f"🚀 Active GPU Nodes: `{gpu_nodes}`\n"
         f"🖥️ Active CPU Nodes: `{cpu_nodes}`\n"
-        f"🍎 Apple Mac: `{mac_nodes}` | 🪟 Windows: `{win_nodes}`\n\n"
+        f"🍎 Apple Mac: `{mac_nodes}` | 🖥️ Win/Linux: `{pc_nodes}`\n\n"
         f"📈 *Network Pulse: {health_pct:.1f}%*\n{bar}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🕒 Updated: `{get_utc_now_str()}`{SIGNATURE}"
@@ -280,7 +276,7 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     for res in found[:3]:
-        hw = res.get('type') or "[🐧 LINUX-CPU]"
+        hw = res.get('type') or "[🖥️ WIN/LINUX-CPU]"
         cpus = res.get('cpus', 0)
         gpus = res.get('gpu_count', 0)
         ts = res.get('last_seen_ts', 0)
@@ -330,5 +326,4 @@ if __name__ == '__main__':
     app.add_handler(CommandHandler('topcpu', top_cpu))
     app.add_handler(CommandHandler('active', active_list))
     app.add_handler(CommandHandler('check', check))
-    logging.info(f"Quip Global Monitor Bot initialized at {get_utc_now_str()}")
     app.run_polling()
