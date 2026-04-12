@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import platform
+import hashlib
 from datetime import datetime, timezone
 from telegram import Update
 from telegram.ext import ApplicationBuilder, ContextTypes, CommandHandler
@@ -85,7 +86,7 @@ def parse_logs():
         return db
 
     ip_pattern = re.compile(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+)")
-    owner_pattern = re.compile(r"\[([^\]]+)\s+-\s+0x[a-fA-F0-9]+\]")
+    owner_pattern = re.compile(r"\[(?P<name>[^\]]+)\s+-\s+(?P<wallet>0x[a-fA-F0-9]+)\]")
     time_pattern = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
     name_pattern = re.compile(r'"node_name"\s*:\s*"([^"]+)"')
     cpu_pattern = re.compile(r'"num_cpus"\s*:\s*(\d+)')
@@ -96,7 +97,7 @@ def parse_logs():
         current_log_time = get_utc_timestamp()
 
     host_cpus, host_gpus, host_hw_type = detect_host_hardware()
-    owner_name_global = "Unknown_Owner"
+    current_node_id = None
 
     with open(LOG_FILE, 'r', encoding='utf-8', errors='ignore') as f:
         for line in f:
@@ -110,71 +111,69 @@ def parse_logs():
 
             o_match = owner_pattern.search(line)
             if o_match: 
-                owner_name_global = o_match.group(1).strip()
-                if "my_node" not in db:
-                    db["my_node"] = {
-                        "name": f"{owner_name_global} (OWNER)",
-                        "cpus": host_cpus,
-                        "gpu_count": host_gpus,
-                        "type": host_hw_type,
-                        "last_seen_ts": current_log_time,
-                        "ip": "Localhost"
-                    }
-                else:
-                    db["my_node"]["last_seen_ts"] = current_log_time
-                    db["my_node"]["name"] = f"{owner_name_global} (OWNER)"
-                    db["my_node"]["cpus"] = host_cpus
-                    db["my_node"]["gpu_count"] = host_gpus
-                    db["my_node"]["type"] = host_hw_type
+                owner_name = o_match.group("name").strip()
+                owner_wallet = o_match.group("wallet").strip()
+                full_identity = f"{owner_name} - {owner_wallet}"
+                
+                db["my_node"] = {
+                    "name": full_identity,
+                    "cpus": host_cpus,
+                    "gpu_count": host_gpus,
+                    "type": host_hw_type,
+                    "last_seen_ts": current_log_time,
+                    "ip": "HIDDEN"
+                }
 
             addr_m = ip_pattern.search(line)
             if addr_m:
-                addr = addr_m.group(1)
+                raw_ip = addr_m.group(1)
+                current_node_id = "node_" + hashlib.md5(raw_ip.encode()).hexdigest()[:8]
                 
-                if addr not in db:
-                    db[addr] = {"name": addr, "cpus": 0, "gpu_count": 0, "type": "[🐧 LINUX-CPU]", "last_seen_ts": 0, "ip": addr}
+                if current_node_id not in db:
+                    db[current_node_id] = {"name": "Unknown Node", "cpus": 0, "gpu_count": 0, "type": "[🐧 LINUX-CPU]", "last_seen_ts": 0, "ip": "HIDDEN"}
 
                 if '{"' in line and '}' in line:
                     n_match = name_pattern.search(line)
                     if n_match:
-                        db[addr]["name"] = n_match.group(1)
+                        db[current_node_id]["name"] = n_match.group(1)
                     
                     c_match = cpu_pattern.search(line)
                     if c_match:
-                        db[addr]["cpus"] = int(c_match.group(1))
+                        db[current_node_id]["cpus"] = int(c_match.group(1))
 
-                    line_low = line.lower()
-                    is_mac = '"metal"' in line_low or '/users/' in line_low or 'mac' in line_low
-                    is_win = 'c:\\' in line_low or 'c:/' in line_low or 'desktop-' in line_low or 'win-' in line_low or 'windows' in line_low
-                    
-                    hw_pattern = re.compile(r'"(cuda|gpu|metal|rocm)"\s*:')
-                    
-                    if hw_pattern.search(line_low):
-                        if is_mac:
-                            db[addr]["type"] = "[🍎 MAC-GPU]"
-                        elif is_win:
-                            db[addr]["type"] = "[🪟 WIN-GPU]"
-                        else:
-                            db[addr]["type"] = "[🐧 LINUX-GPU]"
-                        
-                        cuda_idx = line_low.find('"cuda": {')
-                        if cuda_idx != -1:
-                            sub_line = line_low[cuda_idx:]
-                            gpus = len(re.findall(r'"\d+"\s*:\s*\{', sub_line))
-                            db[addr]["gpu_count"] = gpus if gpus > 0 else 1
-                        else:
-                            db[addr]["gpu_count"] = 1
+                line_low = line.lower()
+                is_mac = '"metal"' in line_low or '/users/' in line_low or 'mac' in line_low
+                is_win = 'c:\\' in line_low or 'c:/' in line_low or 'desktop-' in line_low or 'win-' in line_low or 'windows' in line_low
+                
+                hw_pattern = re.compile(r'"(cuda|gpu|metal|rocm)"\s*:')
+                
+                if hw_pattern.search(line_low):
+                    if is_mac:
+                        db[current_node_id]["type"] = "[🍎 MAC-GPU]"
+                    elif is_win:
+                        db[current_node_id]["type"] = "[🪟 WIN-GPU]"
                     else:
-                        if is_mac:
-                            db[addr]["type"] = "[🍏 MAC-CPU]"
-                        elif is_win:
-                            db[addr]["type"] = "[🪟 WIN-CPU]"
-                        else:
-                            db[addr]["type"] = "[🐧 LINUX-CPU]"
-                        db[addr]["gpu_count"] = 0
+                        db[current_node_id]["type"] = "[🐧 LINUX-GPU]"
+                    
+                    cuda_idx = line_low.find('"cuda": {')
+                    if cuda_idx != -1:
+                        sub_line = line_low[cuda_idx:]
+                        gpus = len(re.findall(r'"\d+"\s*:\s*\{', sub_line))
+                        db[current_node_id]["gpu_count"] = gpus if gpus > 0 else 1
+                    else:
+                        db[current_node_id]["gpu_count"] = 1
+                else:
+                    if is_mac:
+                        db[current_node_id]["type"] = "[🍏 MAC-CPU]"
+                    elif is_win:
+                        db[current_node_id]["type"] = "[🪟 WIN-CPU]"
+                    else:
+                        db[current_node_id]["type"] = "[🐧 LINUX-CPU]"
+                    db[current_node_id]["gpu_count"] = 0
 
-                if "active" in line.lower() or "established" in line.lower():
-                    db[addr]["last_seen_ts"] = current_log_time
+            if "active" in line.lower() or "established" in line.lower():
+                if current_node_id and current_node_id in db:
+                    db[current_node_id]["last_seen_ts"] = current_log_time
 
     current_ts = get_utc_timestamp()
     stale_keys = [k for k, v in db.items() if k != "my_node" and (current_ts - float(v.get('last_seen_ts', 0))) > PURGE_TIMEOUT_SECONDS]
@@ -274,7 +273,7 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db = parse_logs()
     save_db(db)
     
-    found = [v for v in db.values() if query in str(v.get('name','')).lower() or query in str(v.get('ip','')).lower()]
+    found = [v for v in db.values() if query in str(v.get('name','')).lower()]
 
     if not found:
         await update.message.reply_text(f"❌ Node '{query}' not found.")
@@ -304,7 +303,6 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"━━━━━━━━━━━━━━━━━━\n"
             f"📍 Status: {rt_status}\n"
             f"⚡ Resource: `{res_str}` | {hw}\n"
-            f"🌐 Address: `{res.get('ip', 'Unknown')}`\n"
             f"🕒 Last Active: `{ls}`\n"
             f"━━━━━━━━━━━━━━━━━━{SIGNATURE}"
         )
@@ -318,7 +316,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🚀 `/topgpu` - Top 50 GPU Miners\n"
         "🖥️ `/topcpu` - Top 50 CPU Miners\n"
         "🟢 `/active` - All Online Miners\n"
-        "🔎 `/check <name>` - Deep search\n"
+        "🔎 `/check <name>` - Deep search by name\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"🕒 UTC Standard Tracking.{SIGNATURE}"
     )
